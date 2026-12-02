@@ -21,8 +21,9 @@
 
 .NOTES
     Autor   : Olivier
-    Version : 1.0
-    Datum   : 23.11.2026
+    Version : 1.1 (Partner-Port 32000 auf CIM-01 nur INFO)
+    Datum   : 02.12.2026
+    1.0 (23.11.2026): erste Version
 
     Exitcodes:
       0  = alle Pruefungen OK
@@ -105,7 +106,13 @@ try {
         Pruefe 'Router w32rtr' ([bool](Get-Process w32rtr -ErrorAction SilentlyContinue))
         $rp = Get-CimInstance Win32_Process -Filter "Name='RtrPing.exe'" | Where-Object { $_.CommandLine -match $Partner }
         Pruefe "RtrPing -> $Partner" ([bool]$rp)
-        Pruefe "Partner $Partner Router-Port 32000" (Test-Port $Partner 32000)
+        # Lauf B startet CIM-01 VOR CIM-02: auf CIM-01 ist der Partner dann noch
+        # nicht gestartet -> dort nur INFO (Fehler 28.11.2026). CIM-02 laeuft
+        # zuletzt und prueft CIM-01 streng (FEHLER).
+        $partnerOk = Test-Port $Partner 32000
+        if ($env:COMPUTERNAME -eq 'SV-PSG-CIM-01') {
+            Info ("Partner {0} Router-Port 32000: {1} (nur Info, CIM-02 startet in Lauf B erst danach)" -f $Partner, $(if ($partnerOk) { 'erreichbar' } else { 'nicht erreichbar' }))
+        } else { Pruefe "Partner $Partner Router-Port 32000" $partnerOk }
 
         # Historian (4.2)
         Pruefe "Historian $HistorianServer Port 14000" (Test-Port $HistorianServer 14000)

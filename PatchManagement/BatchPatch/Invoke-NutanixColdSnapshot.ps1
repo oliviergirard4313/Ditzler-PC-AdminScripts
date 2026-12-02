@@ -20,9 +20,21 @@
     (Standard 6 Tage, KB: hoechstens 7). Nach erfolgreichem Update MANUELL
     loeschen (Erinnerung im Outlook-Kalender), nicht auf den Ablauf warten.
 
-    Herunterfahren nur per ACPI (sauber). Kein hartes Ausschalten: laeuft
-    das Herunterfahren in den Timeout, bricht das Skript ab und die VM
-    bleibt wie sie ist.
+    Herunterfahren nur per ACPI (sauber). Ist der Bildschirm des Gastes im
+    Leerlauf aus (Energieoptionen, z.B. nach 15 min), weckt das erste
+    ACPI-Signal nur den Bildschirm: das Signal wird darum alle
+    -AcpiRetrySec Sekunden wiederholt (hoechstens -AcpiVersuche Mal).
+    Kein hartes Ausschalten: laeuft das Herunterfahren in den Timeout, bricht
+    das Skript ab und die VM bleibt wie sie ist.
+
+    Schlaegt der Recovery Point fehl, wird die VM wieder eingeschaltet und
+    das Skript endet trotzdem mit ExitCode 30 (BatchPatch bricht die Queue
+    ab, es wird nicht ohne Snapshot gepatcht).
+
+    Prism-Rechte von svc_batchpatch (02.12.2026): ACP-BatchPatch-Snapshot
+    (eigene Rolle BatchPatch-Snapshot: Herunterfahren/Einschalten) UND
+    ACP-BatchPatch-RecoveryPoint (vordefinierte Rolle Backup Admin; eine
+    eigene Rolle kann keinen Recovery Point anlegen). Neue VMs in BEIDE ACPs.
 
 .PARAMETER VmName
     Name der VM in Prism Central (= Hostname, z.B. SV-PSG-CIM-01).
@@ -32,14 +44,15 @@
 
 .NOTES
     Autor   : Olivier
-    Version : 1.3 (Fehlerkorrektur: fehlgeschlagener Recovery Point wurde als Erfolg gewertet)
-    Datum   : 23.11.2026
+    Version : 1.4 (ACPI-Signal wiederholen; VM nach fehlgeschlagenem Recovery Point wieder einschalten)
+    Datum   : 02.12.2026
+    1.3 (28.11.2026): fehlgeschlagener Recovery Point wurde als Erfolg gewertet
 
     Exitcodes:
       0  = OK
       10 = VM nicht (eindeutig) gefunden / Anmeldung fehlgeschlagen
       20 = Herunterfahren nicht innerhalb Timeout
-      30 = Recovery Point fehlgeschlagen
+      30 = Recovery Point fehlgeschlagen (VM wieder eingeschaltet)
       40 = Einschalten fehlgeschlagen
       50 = VM nach dem Start nicht erreichbar (Ping + TCP 445)
       1  = Unerwarteter Fehler
@@ -51,6 +64,8 @@ param(
     [string]$CredFile     = 'C:\Service\BatchPatch\Cred\prism-central.xml',
     [string]$HostToCheck,
     [int]$ShutdownTimeoutMin = 15,
+    [int]$AcpiRetrySec       = 60,
+    [int]$AcpiVersuche       = 4,
     [int]$OnlineTimeoutMin   = 15,
     [ValidateRange(1, 7)][int]$ExpiryDays = 6,
     # Nur Anmeldung, VM-Suche und Erreichbarkeit pruefen - nichts ausschalten/anlegen
@@ -150,14 +165,18 @@ try {
         exit $(if ($ping -and $smb) { 0 } else { 50 })
     }
 
-    # 2. Herunterfahren (ACPI)
+    # 2. Herunterfahren (ACPI, Signal wiederholen: das erste weckt evtl. nur den Bildschirm)
     if ($vms[0].status.resources.power_state -ne 'OFF') {
-        $task = Set-VmPower -Uuid $Uuid -State OFF
-        Write-Log "Herunterfahren (ACPI) angestossen, Task $task"
-        if (-not (Wait-PowerState -Uuid $Uuid -State 'OFF' -TimeoutMin $ShutdownTimeoutMin)) {
-            Stop-WithCode 20 "VM nach $ShutdownTimeoutMin min nicht aus - kein hartes Ausschalten, Abbruch."
+        $swAus = [Diagnostics.Stopwatch]::StartNew()
+        $aus = $false
+        for ($v = 1; $v -le $AcpiVersuche -and -not $aus; $v++) {
+            $task = Set-VmPower -Uuid $Uuid -State OFF
+            Write-Log "Herunterfahren (ACPI) angestossen [$v/$AcpiVersuche], Task $task"
+            $warteMin = if ($v -lt $AcpiVersuche) { $AcpiRetrySec / 60 } else { [Math]::Max(1, $ShutdownTimeoutMin - $swAus.Elapsed.TotalMinutes) }
+            $aus = Wait-PowerState -Uuid $Uuid -State 'OFF' -TimeoutMin $warteMin
         }
-        Write-Log 'VM ist ausgeschaltet.'
+        if (-not $aus) { Stop-WithCode 20 "VM nach $AcpiVersuche ACPI-Signalen und $([int]$swAus.Elapsed.TotalMinutes) min nicht aus - kein hartes Ausschalten, Abbruch." }
+        Write-Log ("VM ist ausgeschaltet (nach {0:N0} s)." -f $swAus.Elapsed.TotalSeconds)
     } else { Write-Log 'VM war bereits ausgeschaltet.' 'WARN' }
 
     # 3. Recovery Point
@@ -169,15 +188,17 @@ try {
         spec        = @{ name = $RpName; resources = @{ parent_vm_reference = @{ kind = 'vm'; uuid = $Uuid }; expiration_time = $Expiry } }
     }
     Write-Log "Recovery Point $RpName, Ablauf $Expiry (UTC)"
-    try { $rp = Invoke-Prism POST 'vm_recovery_points' $rpBody }
-    catch { Stop-WithCode 30 "Recovery Point konnte nicht angelegt werden: $($_.Exception.Message) - VM bleibt AUS." }
-    $rpOk = Wait-PrismTask -TaskUuid $rp.status.execution_context.task_uuid
-    if ($rpOk -isnot [bool] -or -not $rpOk) {
-        Stop-WithCode 30 "Recovery Point '$RpName' fehlgeschlagen - VM bleibt AUS."
+    $rpFehler = $null
+    try {
+        $rp = Invoke-Prism POST 'vm_recovery_points' $rpBody
+        $rpOk = Wait-PrismTask -TaskUuid $rp.status.execution_context.task_uuid
+        if ($rpOk -isnot [bool] -or -not $rpOk) { $rpFehler = "Recovery Point '$RpName' fehlgeschlagen" }
     }
-    Write-Log "Recovery Point angelegt: $RpName"
+    catch { $rpFehler = "Recovery Point konnte nicht angelegt werden: $($_.Exception.Message)" }
+    if ($rpFehler) { Write-Log "$rpFehler - VM wird wieder eingeschaltet, danach ExitCode 30." 'ERROR' }
+    else { Write-Log "Recovery Point angelegt: $RpName" }
 
-    # 4. Einschalten
+    # 4. Einschalten (auch nach fehlgeschlagenem Recovery Point)
     try { $task = Set-VmPower -Uuid $Uuid -State ON }
     catch { Stop-WithCode 40 "Einschalten fehlgeschlagen: $($_.Exception.Message)" }
     if (-not (Wait-PowerState -Uuid $Uuid -State 'ON' -TimeoutMin 5)) { Stop-WithCode 40 'VM nach 5 min nicht eingeschaltet.' }
@@ -196,6 +217,7 @@ try {
     }
     if (-not $online) { Stop-WithCode 50 "$HostToCheck nach $OnlineTimeoutMin min nicht erreichbar." }
     Start-Sleep -Seconds 60   # Dienste fertig starten lassen
+    if ($rpFehler) { Stop-WithCode 30 "$HostToCheck wieder erreichbar, aber OHNE Recovery Point ($rpFehler) - nicht patchen." }
     Write-Log "----- Fertig: $HostToCheck erreichbar, Recovery Point $RpName -----"
     exit 0
 }
