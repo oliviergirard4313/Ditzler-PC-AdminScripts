@@ -183,6 +183,7 @@ Nach dem Neustart prüfen:
 1. `ggse` läuft (*System / Running*), die 3 WebSpace-Dienste laufen.
 2. `aps` hört auf Port **491**, `httpd` auf **443**, IIS auf **80**.
 3. `Invoke-WebRequest http://localhost/ -UseBasicParsing` liefert **200**.
+4. `Test-PsgProjekt.ps1` erst ausführen, wenn `IHDataArchiver_x64` = *Running* (2–3 min nach dem Start), sonst FEHLER Archiver (*Start Pending*) und IndexingService (*Stopped*). Falls IndexingService danach noch gestoppt ist: `Start-Service IndexingService`. Erwartet: **ALLES OK** (07.12.2026).
 
 ### 5. Abschluss (manuell)
 

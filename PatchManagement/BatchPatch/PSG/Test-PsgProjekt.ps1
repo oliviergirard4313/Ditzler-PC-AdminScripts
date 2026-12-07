@@ -21,8 +21,9 @@
 
 .NOTES
     Autor   : Olivier
-    Version : 1.1 (Partner-Port 32000 auf CIM-01 nur INFO)
-    Datum   : 02.12.2026
+    Version : 1.2 (HIST-01: WebSpace-Lizenz nur INFO, wenn in Schritt 1b deaktiviert)
+    Datum   : 07.12.2026
+    1.1 (02.12.2026): Partner-Port 32000 auf CIM-01 nur INFO
     1.0 (23.11.2026): erste Version
 
     Exitcodes:
@@ -82,9 +83,20 @@ try {
 
     if ($env:COMPUTERNAME -eq $HistorianServer) {
         # ---------- Historian ----------
-        Pruefe-Dienste @('IHDataArchiver_x64', 'IHDiagnosticManager_x64', 'IndexingService', 'HistorianTomcat', 'historianPostgres',
-                         'UaaTomcat', 'uaaPgSql', 'FNEServer', 'LicenseServerHelperService', 'CCFLIC0', 'CCFLIC4', 'GGLicenseManager', 'CIMPLICITY')
-        foreach ($p in @(@{ P = 14000; T = 'Historian Archiver' }, @{ P = 8070; T = 'Historian REST API' }, @{ P = 3333; T = 'Proficy Lizenzserver' }, @{ P = 27000; T = 'lmgrd (WebSpace-Lizenz)' })) {
+        # Schritt 1b (vor jeder CU): GO-Global/WebSpace absichtlich deaktiviert ->
+        # WebSpace-Lizenz (GGLicenseManager, Port 27000) nur als INFO
+        $gg = Get-CimInstance Win32_Service -Filter "Name='GGLicenseManager'" -ErrorAction SilentlyContinue
+        $webspaceAus = $gg -and $gg.StartMode -eq 'Disabled'
+        $dienste = @('IHDataArchiver_x64', 'IHDiagnosticManager_x64', 'IndexingService', 'HistorianTomcat', 'historianPostgres',
+                     'UaaTomcat', 'uaaPgSql', 'FNEServer', 'LicenseServerHelperService', 'CCFLIC0', 'CCFLIC4', 'GGLicenseManager', 'CIMPLICITY')
+        if ($webspaceAus) {
+            $dienste = @($dienste | Where-Object { $_ -ne 'GGLicenseManager' })
+            Info ("WebSpace absichtlich deaktiviert (Schritt 1b): GGLicenseManager {0}, Port 27000 {1}" -f $gg.State, $(if (Test-Port 'localhost' 27000) { 'offen' } else { 'zu' }))
+        }
+        Pruefe-Dienste $dienste
+        $ports = @(@{ P = 14000; T = 'Historian Archiver' }, @{ P = 8070; T = 'Historian REST API' }, @{ P = 3333; T = 'Proficy Lizenzserver' })
+        if (-not $webspaceAus) { $ports += @{ P = 27000; T = 'lmgrd (WebSpace-Lizenz)' } }
+        foreach ($p in $ports) {
             Pruefe ("Port {0} ({1})" -f $p.P, $p.T) (Test-Port 'localhost' $p.P)
         }
     }
