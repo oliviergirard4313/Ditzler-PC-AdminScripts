@@ -5,9 +5,9 @@
 # Start: _check_.cmd (als Enrollment-Benutzer, OHNE Adminrechte)
 # ==========================================================
 # Autor    : GIO / Claude
-# Version  : 2.1
+# Version  : 2.2
 # Datum    : 2026
-# Geaendert: 16.10.2026
+# Geaendert: 11.12.2026
 #
 # Zweck:
 #   Prueft folgende Punkte:
@@ -42,6 +42,13 @@
 #                     MdmUrl aus dsregcmd als zusaetzlicher Enrollment-Hinweis.
 #                     Rueckgabe-Hashtable nur noch mit -PassThru.
 #                     Umlaute/franzoesische Kommentare bereinigt.
+#   2.2 (11.12.2026): PRT-Kontext aus 'Executing Account Name' (Fallback
+#                     whoami /upn) statt 'User Identity'. 'User Identity'
+#                     gehoert zu 'Previous Prt Attempt' (letzter Fehlversuch,
+#                     z.B. adm_gio aus einer Admin-Konsole) und fuehrte zu
+#                     einer falschen Warnung "on-prem Konto" trotz PRT=YES
+#                     (CLT-EU9SSG8Y7MZ). Fehlversuch eines anderen Kontos
+#                     wird nur noch als INFO angezeigt.
 # ==========================================================
 
 #Requires -Version 5.1
@@ -235,6 +242,10 @@ Write-Header "3. Primary Refresh Token (PRT)"
 # Korrekte Pruefung erfordert, dass das Skript als Enrollment-Benutzer laeuft,
 # nicht als lokaler Admin.
 
+# 'User Identity' gehoert zum Block 'Previous Prt Attempt' = letzter
+# FEHLGESCHLAGENER PRT-Versuch (evtl. eines anderen Kontos, z.B. Admin-Konsole).
+# Der tatsaechliche Kontext steht in 'Executing Account Name'
+# (Format: 'DOMAIN\sam, upn@domain'); Fallback: whoami /upn.
 $prtUserIdentity  = $dsreg['User Identity']
 $azurePRT         = $dsreg['AzureAdPrt']
 $wamDefaultSet    = $dsreg['WamDefaultSet']
@@ -242,23 +253,39 @@ $prtAttemptStatus = $dsreg['Attempt Status']
 $prtServerErrCode = $dsreg['Server Error Code']
 $prtServerErrDesc = $dsreg['Server Error Description']
 
+$dsregKontextUpn = $null
+$executingAccount = $dsreg['Executing Account Name']
+if ($executingAccount -match '([^\s,\\]+@[^\s,]+)') {
+    $dsregKontextUpn = $Matches[1]
+} else {
+    $whoamiUpn = (whoami /upn 2>$null | Select-Object -First 1)
+    if ($whoamiUpn -match '@') { $dsregKontextUpn = $whoamiUpn.Trim() }
+}
+
 # Erkenne ob der dsreg-Kontext ein nicht-routbarer on-prem UPN ist
 $prtKontextLokal = $false
-if ($prtUserIdentity -match '@(.+)$') {
+if ($dsregKontextUpn -match '@(.+)$') {
     $suffix = $Matches[1]
     $lokaleEndungen = @('.local','.intern','.internal','.lan','.corp','.intra')
     $prtKontextLokal = [bool]($lokaleEndungen | Where-Object { $suffix -like "*$_" })
 }
 
-if ($prtUserIdentity) {
-    Write-Result "dsreg-Benutzerkontext"  $prtUserIdentity  'INFO'
+if ($dsregKontextUpn) {
+    Write-Result "dsreg-Benutzerkontext"  $dsregKontextUpn  'INFO'
+} else {
+    Write-Result "dsreg-Benutzerkontext"  "nicht ermittelbar"  'INFO'
+}
+
+# Letzter fehlgeschlagener PRT-Versuch nur informativ, wenn er ein anderes Konto betrifft
+if ($prtUserIdentity -and $prtUserIdentity -ne $dsregKontextUpn) {
+    Write-Result "Letzter PRT-Fehlversuch"  ("{0} ({1})" -f $prtUserIdentity, $dsreg['Previous Prt Attempt'])  'INFO'
 }
 
 if ($prtKontextLokal) {
     # Skript laeuft unter on-prem Konto - PRT-Ergebnis ist nicht aussagekraeftig
     Write-Result "AzureAdPrt"  "N/A - on-prem Konto (nicht auswertbar)"  'WARNUNG'
     Write-Host ""
-    Write-Host "  [HINWEIS] dsreg zeigt den PRT-Status von: $prtUserIdentity" -ForegroundColor Yellow
+    Write-Host "  [HINWEIS] dsreg zeigt den PRT-Status von: $dsregKontextUpn" -ForegroundColor Yellow
     Write-Host "  Dieses Konto existiert nicht in Azure AD." -ForegroundColor Yellow
     Write-Host "  Skript als Enrollment-Benutzer (@ditzler.ch) neu starten" -ForegroundColor Yellow
     Write-Host "  fuer eine aussagekraeftige PRT-Pruefung." -ForegroundColor Yellow
