@@ -969,7 +969,9 @@ function Invoke-BenutzerAnlage {
         Path                  = $ou.DistinguishedName
         AccountPassword       = (ConvertTo-SecureString -String $passwort -AsPlainText -Force)
         Enabled               = $true
-        ChangePasswordAtLogon = $true
+        # Kein ChangePasswordAtLogon: Entra Connect (ForcePasswordChangeOnLogOn=False) filtert
+        # solche Passwörter (Event 620 FilteredByTarget) – das Konto hätte in M365 kein Passwort.
+        ChangePasswordAtLogon = $false
         Server                = $script:DC
         PassThru              = $true
         ErrorAction           = 'Stop'
@@ -1154,7 +1156,7 @@ function Invoke-ZugangsblattDruck {
     $schritte.MarkerStyle = [System.Windows.TextMarkerStyle]::Decimal
     foreach ($t in @(
             'Melden Sie sich an einem Firmen-PC mit Ihrem Benutzernamen und dem Initialpasswort an.',
-            'Sie werden sofort aufgefordert, ein eigenes, neues Passwort zu wählen.',
+            'Wählen Sie danach ein eigenes, neues Passwort: Strg+Alt+Entf > "Kennwort ändern".',
             'Das neue Passwort gilt danach auch für E-Mail (Outlook), Teams und Microsoft 365 (nach einigen Minuten).'
         )) {
         $schritte.ListItems.Add((New-Object System.Windows.Documents.ListItem((New-Absatz -Text $t -Abstand 3))))
